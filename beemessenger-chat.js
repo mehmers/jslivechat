@@ -785,6 +785,10 @@
 
       this.api = null;
       this.pollingInterval = null;
+      this.ws = null;
+      this.wsReconnectTimeout = null;
+      this.wsClosed = false;
+      this.seenIds = new Set();
       this.elements = {}; // DOM elements cache
 
       // Storage Keys
@@ -872,6 +876,7 @@
                 this.render();
                 this.scrollToBottom();
                 this.startPolling();
+                this.startWebSocket();
               }
             }).catch(e => console.error(e));
           }
@@ -898,12 +903,13 @@
     startPolling() {
       if (this.pollingInterval) clearInterval(this.pollingInterval);
 
-      // Only poll if in live agent mode
+      // Fallback polling — WS yoksa veya kopuksa çalışır (8sn)
       this.pollingInterval = setInterval(async () => {
         if (this.isLiveAgentMode && this.user && this.user.id) {
           try {
             const data = await this.api.getHistory(this.user.id);
             if (data.messages && data.messages.length > this.messages.length) {
+              data.messages.forEach((m) => this.seenIds.add(m.id));
               this.messages = data.messages;
               this.renderMessages();
               this.scrollToBottom();
@@ -912,7 +918,66 @@
             console.error('Polling error:', err);
           }
         }
-      }, 3000);
+      }, 8000);
+    }
+
+    startWebSocket() {
+      if (this.ws) return;
+      if (!this.user || !this.user.id || !this.config.apiUrl || !this.config.token) return;
+
+      let wsUrl;
+      try {
+        const u = new URL(this.config.apiUrl);
+        const proto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+        const port = this.config.wsPort || 8080;
+        wsUrl = `${proto}//${u.hostname}:${port}`;
+      } catch (e) { return; }
+
+      this.wsClosed = false;
+      const connect = () => {
+        if (this.wsClosed) return;
+        let ws;
+        try { ws = new WebSocket(wsUrl); } catch (e) { return; }
+        this.ws = ws;
+
+        ws.onopen = () => {
+          ws.send(JSON.stringify({
+            command: 'livechat:join',
+            token: this.config.token,
+            external_user_id: this.user.id,
+          }));
+        };
+
+        ws.onmessage = (ev) => {
+          let data;
+          try { data = JSON.parse(ev.data); } catch (e) { return; }
+          if (data.type === 'livechat:message' && data.message) {
+            const msg = data.message;
+            if (this.seenIds.has(msg.id)) return;
+            this.seenIds.add(msg.id);
+            if (this.messages.some((m) => m.id === msg.id)) return;
+            this.messages.push(msg);
+            this.renderMessages();
+            this.scrollToBottom();
+          } else if (data.type === 'livechat:mode') {
+            this.isLiveAgentMode = data.mode === 'live_agent';
+          }
+        };
+
+        ws.onclose = () => {
+          this.ws = null;
+          if (this.wsClosed) return;
+          this.wsReconnectTimeout = setTimeout(connect, 2000);
+        };
+        ws.onerror = () => { try { ws.close(); } catch (e) {} };
+      };
+      connect();
+    }
+
+    stopWebSocket() {
+      this.wsClosed = true;
+      if (this.wsReconnectTimeout) clearTimeout(this.wsReconnectTimeout);
+      if (this.ws) { try { this.ws.close(); } catch (e) {} this.ws = null; }
     }
 
     createDOM() {
@@ -1175,6 +1240,7 @@
 
         this.saveSession();
         this.startPolling();
+        this.startWebSocket();
         this.render();
         this.scrollToBottom();
       } catch (err) {
@@ -1374,6 +1440,7 @@
       localStorage.removeItem(this.sessionKey);
 
       if (this.pollingInterval) clearInterval(this.pollingInterval);
+      this.stopWebSocket();
 
       this.render();
     }
