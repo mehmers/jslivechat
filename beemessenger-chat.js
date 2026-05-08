@@ -925,12 +925,18 @@
       if (this.ws) return;
       if (!this.user || !this.user.id || !this.config.apiUrl || !this.config.token) return;
 
+      // http(s)://host[:port]  →  ws(s)://host[:port]/livechat
+      // (Backend WS HTTP ile AYNI portta /livechat path'inde.) Override icin config.wsUrl.
       let wsUrl;
       try {
-        const u = new URL(this.config.apiUrl);
-        const proto = u.protocol === 'https:' ? 'wss:' : 'ws:';
-        const port = this.config.wsPort || 8080;
-        wsUrl = `${proto}//${u.hostname}:${port}`;
+        if (this.config.wsUrl) {
+          wsUrl = this.config.wsUrl;
+        } else {
+          const u = new URL(this.config.apiUrl);
+          const proto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+          const portPart = this.config.wsPort ? `:${this.config.wsPort}` : (u.port ? `:${u.port}` : '');
+          wsUrl = `${proto}//${u.hostname}${portPart}/livechat`;
+        }
       } catch (e) { return; }
 
       this.wsClosed = false;
